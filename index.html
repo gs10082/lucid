@@ -43,7 +43,8 @@ async function launch(){
   if(typeof Engine==="undefined") throw Error("게임 파일을 불러오지 못했습니다. 페이지를 새로고침해 주세요.");
   const missing=Engine.getMissingFeatures({threads:false});
   if(missing.length) throw Error("브라우저에서 다음 기능을 사용할 수 없습니다. "+missing.join(", "));
-  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":8550972,"index.wasm":39509339},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
+  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":8559368,"index.wasm":39509339},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
+  const ready=new Promise(resolve=>window.addEventListener("air-ready",resolve,{once:true}));
   await game.startGame({canvas,onProgress(done,total){
     if(total>0){
       meter.max=total;
@@ -51,6 +52,8 @@ async function launch(){
       label.textContent=done>=total?"출발 준비 중…":"비행 준비 중… "+Math.floor(100*done/total)+"%";
     }
   }});
+  label.textContent="기체와 화면을 준비하고 있어요…";
+  await Promise.race([ready,new Promise(resolve=>setTimeout(resolve,30000))]);
   document.getElementById("loading").remove();
 }
 launch().catch(e=>{meter.hidden=true;label.textContent=e.message||String(e);console.error(e);});
