@@ -399,7 +399,7 @@ async function launch(){
   const missing=Engine.getMissingFeatures({threads:false});
   if(missing.length) throw Error("브라우저에서 다음 기능을 사용할 수 없습니다. "+missing.join(", "));
   await window.AirHub.loadGame();
-  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck": 8970716, "index-wasm-00.bin": 19754670, "index-wasm-01.bin": 19754669},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
+  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck": 8971260, "index-wasm-00.bin": 19754670, "index-wasm-01.bin": 19754669},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
   const ready=new Promise(resolve=>window.addEventListener("air-ready",resolve,{once:true}));
   await game.startGame({canvas,onProgress(done,total){
     if(total>0){
