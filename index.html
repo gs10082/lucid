@@ -42,6 +42,27 @@ const canvas=document.getElementById("canvas");
 const meter=document.getElementById("meter");
 const label=document.getElementById("status");
 canvas.addEventListener("contextmenu",e=>e.preventDefault());
+// Physical codes stay stable across macOS input sources and keyboard layouts.
+window.AirKeys=(()=>{
+  const bits={KeyW:1,ArrowUp:1,KeyS:2,ArrowDown:2,KeyA:4,ArrowLeft:4,KeyD:8,ArrowRight:8};
+  const held=new Set();
+  const clear=()=>held.clear();
+  const editable=e=>e.target?.isContentEditable||/^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName);
+  const code=e=>e.code&&e.code!=='Unidentified'?e.code:
+    (/^[wasd]$/i.test(e.key)?'Key'+e.key.toUpperCase():e.key);
+  window.addEventListener('keydown',e=>{
+    if(e.metaKey||e.altKey||e.ctrlKey||editable(e)){clear();return}
+    const key=code(e);
+    if(!Object.hasOwn(bits,key))return;
+    held.add(key);
+    if(e.cancelable)e.preventDefault();
+  },true);
+  window.addEventListener('keyup',e=>held.delete(code(e)),true);
+  window.addEventListener('blur',clear);
+  document.addEventListener('visibilitychange',clear);
+  canvas.addEventListener('pointerdown',()=>canvas.focus({preventScroll:true}));
+  return {read(){let mask=0;for(const k of held)mask|=bits[k];return mask}};
+})();
 // Godot calls the synchronous facade only after the asynchronous profile load.
 window.AirHub=(()=>{
   const SAVE='airshow_progress_v1:'+new URL('.',location.href).pathname.split('/')[1], BEST='best_cm';
@@ -224,7 +245,7 @@ window.AirHub=(()=>{
 window.AirRoom=(()=>{
  const pagesBuild=true;
  const project=new URL('.',location.href).pathname.split('/')[1]||'~';
- const endpoint='wss://airshow-multiplayer.yunsik1124-f88.workers.dev'+(pagesBuild?'/pages/'+encodeURIComponent(project):'/match');
+ const endpoint='wss://airshow-multiplayer.yunsik1124-f88.workers.dev/six'+(pagesBuild?'/pages/'+encodeURIComponent(project):'/match');
  function guest(){
    const storage='airshow:pilot:'+project;
    let alias;
@@ -287,9 +308,8 @@ window.AirRoom=(()=>{
        s.ping=setInterval(()=>{if(!transmit(s,'watch'))disconnect(s)},6000);
      }
      s.last=Date.now();s.loading=false;s.busy=false;s.note='';s.retry=false;
+     if(m.at&&s.m?.id===m.id)m.players.forEach((p,i)=>p.look??=s.m.players[i]?.look);
      s.m=m;
-     const peer=m.players.find(p=>!p.mine);
-     if(peer&&peer.seq!==s.seq){s.seq=peer.seq;s.seen=Date.now()}
      remember(s);
      if(m.done||m.dropped)disconnect(s);
    };
@@ -326,11 +346,18 @@ window.AirRoom=(()=>{
    if(s.local){s.at=Date.now()+3000;return}
    s.busy=transmit(s,'ready',{look:JSON.parse(raw||'{}')});
  }
- function snapshot(s){
-   const m=s.m,a=m.players.find(p=>p.mine),b=m.players.find(p=>!p.mine);
-   return {round:m.round,left:Math.max(0,Math.ceil((m.at-time(s))/1000)),mine:a.scores,other:b.scores,
-     phase:a.phase,peerPhase:b.phase,pos:b.pos,first:m.players[0].mine,done:m.done,retry:!!s.retry,
-     dropped:!m.done&&(m.dropped||Date.now()-s.last>30000),silent:Math.floor((Date.now()-s.seen)/1000)};
+ function snapshot(s,initial=false){
+   const m=s.m,slot=m.players.findIndex(p=>p.mine),a=m.players[slot];
+   const lanes=[2,3,1,4,0,5];
+   const peers=[];
+   m.players.forEach((p,i)=>{
+     if(i===slot)return;
+     const lane=lanes[i===0?slot:i];
+     peers.push({slot:i,lane,name:p.name,phase:p.phase,scores:p.scores,pos:p.pos,ai:p.ai,away:p.away,
+       goals:p.goals||[],look:initial?p.look:undefined});
+   });
+   return {round:m.round,left:Math.max(0,Math.ceil((m.at-time(s))/1000)),mine:a.scores,slot,peers,
+     phase:a.phase,done:m.done,retry:!!s.retry,dropped:!m.done&&(m.dropped||Date.now()-s.last>30000)};
  }
  function read(){
    const s=room;if(!s)return '{}';
@@ -339,13 +366,13 @@ window.AirRoom=(()=>{
    const go=!!at&&!left&&!s.error;
    const result={players,canInvite:!!identity().id,left,go,loading:s.loading,online:!!m,error:s.error,pending:!!s.busy,map:m?.map??-1,
      info:s.note||(m&&players.length===1?'자동 매칭 중 · 혼자 준비하면 봇과 출발해요':'')};
-   if(go&&players.length===2)result.duel={...snapshot(s),id:m.id,look:m.players.find(p=>!p.mine).look};
+   if(go&&players.length>1)result.duel={...snapshot(s,true),id:m.id};
    return JSON.stringify(result);
  }
  function sync(raw){
    const s=room;if(!s?.m)return '{}';
    const input=JSON.parse(raw),v=snapshot(s);
-   if(!v.done&&!v.dropped&&!v.left&&!s.busy&&!s.retry&&input.round===v.round&&
+   if(!v.done&&!v.dropped&&!v.left&&v.phase!=='ready'&&!s.busy&&!s.retry&&input.round===v.round&&
       (Date.now()>=s.next||input.phase!==v.phase&&input.phase!=='fly')){
      s.next=Date.now()+400;
      transmit(s,'flight',input);
@@ -359,7 +386,7 @@ window.AirRoom=(()=>{
  }
  function enterCode(){
    const id=window.prompt('방 코드 10자리를 입력하세요')?.trim().toUpperCase();
-   if(!id||id===room?.m?.id||room?.m?.at||room?.m?.players.length===2)return;
+   if(!id||id===room?.m?.id||room?.m?.at||room?.m?.players.length>=6)return;
    if(!/^[A-F0-9]{10}$/.test(id)){room.note='방 코드를 확인하세요';return}
    open(id);
  }
@@ -372,7 +399,7 @@ async function launch(){
   const missing=Engine.getMissingFeatures({threads:false});
   if(missing.length) throw Error("브라우저에서 다음 기능을 사용할 수 없습니다. "+missing.join(", "));
   await window.AirHub.loadGame();
-  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck": 8967036, "index-wasm-00.bin": 19754670, "index-wasm-01.bin": 19754669},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
+  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck": 8970716, "index-wasm-00.bin": 19754670, "index-wasm-01.bin": 19754669},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
   const ready=new Promise(resolve=>window.addEventListener("air-ready",resolve,{once:true}));
   await game.startGame({canvas,onProgress(done,total){
     if(total>0){
