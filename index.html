@@ -38,12 +38,278 @@ const canvas=document.getElementById("canvas");
 const meter=document.getElementById("meter");
 const label=document.getElementById("status");
 canvas.addEventListener("contextmenu",e=>e.preventDefault());
+// Godot calls the synchronous facade only after the asynchronous profile load.
+window.AirHub=(()=>{
+  const SAVE='airshow_progress_v1', BEST='best';
+  const uid=()=>String(window.HubGame?.user?.id||window.__HUB_USER__?.id||'');
+  const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  let owner='',profile=null,confirmed=0,rows=[],mode='local',label='Guest',pending=null,writing=false;
+  let loaded=false,dirty=false,ready=false,started=false,scoreTask=null,queuedPeak=0;
+  const localKey=()=>SAVE+':'+(owner?'user:'+owner:'guest');
+  const valid=s=>s && typeof s.craft==='object' && s.craft && Array.isArray(s.history) && Array.isArray(s.owned);
+  function cache(){
+    try{localStorage.setItem(localKey(),JSON.stringify({profile,confirmed,dirty}))}catch{}
+  }
+  function api(){
+    if(owner && uid()===owner)return window.HubGame;
+  }
+  async function call(key,...args){
+    const host=api();
+    if(typeof host?.[key]!=='function')throw Error('unavailable');
+    let timer;
+    try{
+      const result=await Promise.race([host[key](...args),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),5000)})]);
+      if(uid()!==owner||result===false)throw Error('unavailable');
+      return result;
+    }catch(e){
+      const code=String(e?.status||e?.response?.status||e?.message||'').match(/\b[45]\d\d\b/)?.[0];
+      console.warn('[AirHub]',key,args[0]===BEST?'best':'progress',code||'unavailable');
+      throw e;
+    }finally{clearTimeout(timer)}
+  }
+  async function loadGame(){
+    for(let i=0;i<15 && (!uid()||!window.HubGame?.load);i++)await delay(80);
+    owner=uid();
+    const user=window.HubGame?.user||window.__HUB_USER__;
+    label=owner?(user?.username||user?.name||'플레이어'):'Guest';
+    let saved;
+    try{saved=JSON.parse(localStorage.getItem(localKey()))}catch{}
+    if(valid(saved?.profile)){
+      profile=saved.profile;
+      dirty=!!saved.dirty;
+      confirmed=Number(saved.confirmed)||0;
+    }
+    if(api()?.load){
+      try{
+        const remote=await call('load',SAVE);
+        loaded=true;
+        if(valid(remote)){
+          const peak=Math.max(profile?.flight_best||0,remote.flight_best||0);
+          if(!dirty || (remote.saved_at||0)>(profile?.saved_at||0)){
+            profile=remote;
+            dirty=false;
+          }
+          profile.flight_best=peak;
+        }
+        if(profile)profile.flight_best=Math.max(confirmed,profile.flight_best||0);
+        cache();
+      }catch{}
+    }
+    ready=true;
+  }
+  function beginPlay(){
+    if(started)return;
+    started=true;
+    if(loaded&&dirty&&profile)saveGame(profile);
+  }
+  // Coalesce concurrent results and leaderboard requests. Never submit from a profile save.
+  function syncPeak(value){
+    if(!started||!Number.isFinite(value)||value<=confirmed)return scoreTask;
+    queuedPeak=Math.max(value,queuedPeak);
+    if(!scoreTask)scoreTask=(async()=>{
+      try{
+        while(queuedPeak>confirmed){
+          const next=queuedPeak;
+          queuedPeak=0;
+          await submitPeak(next);
+        }
+      }catch{}finally{scoreTask=null}
+    })();
+    return scoreTask;
+  }
+  async function submitPeak(value){
+    if(!api()?.submitScore||!(value>confirmed))return;
+    // Never overwrite another device's higher result on a failed read.
+    const prior=Number((await call('load',BEST))??0);
+    if(!Number.isFinite(prior))return;
+    confirmed=Math.max(confirmed,prior);
+    if(value<=confirmed)return;
+    await call('submitScore',BEST,value);
+    await call('save',BEST,value);
+    confirmed=value;
+    cache();
+  }
+  async function saveGame(data){
+    if(!ready||owner!==uid())return;
+    profile=data;
+    dirty=true;
+    cache();
+    if(!api()?.save)return;
+    pending=data;
+    if(writing)return;
+    writing=true;
+    try{
+      while(pending&&api()){
+        const next=pending;
+        pending=null;
+        try{
+          if(!loaded){
+            const existing=await call('load',SAVE);
+            if(valid(existing))continue;
+            loaded=true;
+          }
+          await call('save',SAVE,next);
+          if(next===profile){dirty=false;cache()}
+        }catch{}
+      }
+    }finally{writing=false}
+  }
+  async function refresh(){
+    mode='loading';
+    try{
+      if(profile)await syncPeak(profile.flight_best);
+      const result=await call('getLeaderboard',BEST,10);
+      if(!Array.isArray(result))throw Error('no board');
+      rows=result.filter(r=>r&&Number.isFinite(Number(r.value))&&Number(r.value)>0)
+        .map(r=>({username:String(r.username||'플레이어').slice(0,40),value:Number(r.value),updated_at:r.updated_at||''}))
+        .sort((a,b)=>b.value-a.value||Date.parse(a.updated_at)-Date.parse(b.updated_at)).slice(0,10);
+      mode='global';
+    }catch{rows=[];mode='local'}
+  }
+  window.addEventListener('online',()=>{if(started&&profile&&dirty)saveGame(profile)});
+  return {loadGame,beginPlay,finishFlight:value=>{syncPeak(value)},read:()=>JSON.stringify(profile),guest:()=>!owner,peak:()=>confirmed,
+    save:raw=>{const data=JSON.parse(raw);data.saved_at=Date.now();saveGame(data)},
+    refresh:()=>{refresh()},board:()=>JSON.stringify({mode,rows,label})};
+})();
+window.AirRoom=(()=>{
+ const endpoint='wss://airshow-multiplayer.yunsik1124-f88.workers.dev/match';
+ const identity=()=>window.HubGame?.user||window.__HUB_USER__||{};
+ const store=()=>'airshow:own:'+endpoint+':'+(identity().id||'local');
+ const invite=()=>new URL(location.href).searchParams.get('match')||'';
+ function saved(){try{return JSON.parse(sessionStorage.getItem(store()))||{}}catch{return {}}}
+ function remember(s){try{sessionStorage.setItem(s.storage,JSON.stringify({id:s.m.id,key:s.key}))}catch{}}
+ const token=()=>Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');
+
+ let room;
+ const time=s=>Date.now()+(s.offset||0);
+ function error(e){
+   return ({403:'접속 권한을 확인하세요',404:'방이 만료됐어요 · 다시 연결하세요',409:'방이 가득 찼거나 출발했어요',410:'방이 종료됐어요',429:'잠시 후 다시 연결하세요'})[e.status]||'매칭 서버 연결 실패 · 서버 주소 확인';
+ }
+ function transmit(s,op,data={}){
+   if(!s.local&&s.storage===store()&&identity().id&&s.ws?.readyState===1){
+     s.ws.send(JSON.stringify({...data,op,key:s.key,id:data.id||s.m?.id}));
+     return true;
+   }
+   return false;
+ }
+ function disconnect(s){
+   clearTimeout(s.timeout);clearInterval(s.ping);clearTimeout(s.resume);
+   const ws=s.ws;s.ws=null;ws?.close();
+ }
+ function connect(s,id,restore){
+   disconnect(s);
+   if(room!==s)return;
+   if(!identity().id||!window.HubGame||s.storage!==store()){
+     s.loading=false;s.error='Hub 로그인 후 참가하세요';return;
+   }
+   let ws;
+   try{ws=s.ws=new WebSocket(endpoint)}
+   catch{s.loading=false;s.error='WebSocket 연결 제한';return}
+   s.timeout=setTimeout(()=>{if(s.ws===ws)ws.close()},9000);
+   ws.onopen=()=>{
+     s.start=Date.now();
+     transmit(s,restore?'restore':'open',{id,name:identity().username||identity().name||''});
+   };
+   ws.onmessage=e=>{
+     if(room!==s||s.ws!==ws)return;
+     const m=JSON.parse(e.data);
+     clearTimeout(s.timeout);
+     if(m.error){
+       if(restore&&!s.m&&m.error===404){clear(s);connect(s,'',false);return}
+       if(s.m?.at){s.m.dropped=true;disconnect(s);return}
+       s.error=error({status:m.error});s.loading=false;s.busy=false;disconnect(s);return;
+     }
+     if(s.start){
+       s.offset=m.now-(s.start+Date.now())/2;s.start=0;
+       s.ping=setInterval(()=>{if(!transmit(s,'watch'))disconnect(s)},6000);
+     }
+     s.last=Date.now();s.loading=false;s.busy=false;s.note='';s.retry=false;
+     s.m=m;
+     const peer=m.players.find(p=>!p.mine);
+     if(peer&&peer.seq!==s.seq){s.seq=peer.seq;s.seen=Date.now()}
+     remember(s);
+     if(m.done||m.dropped)disconnect(s);
+   };
+   ws.onclose=()=>{
+     if(room!==s||s.ws!==ws)return;
+     disconnect(s);
+     if(s.m&&Date.now()-s.last<26000){
+       s.note='서버 재연결 중…';s.busy=true;
+       s.resume=setTimeout(()=>connect(s,s.m.id,true),1400);
+     }else if(!s.m?.at){
+       s.loading=false;s.busy=false;s.error='매칭 서버 연결 실패 · WSS';
+     }
+   };
+ }
+ function clear(s){
+   try{sessionStorage.removeItem(s.storage)}catch{}
+   if(invite()){const u=new URL(location.href);u.searchParams.delete('match');history.replaceState(null,'',u)}
+ }
+ function close(){
+   const s=room;room=null;
+   if(!s)return;
+   clear(s);
+   if(s.m&&!s.local)transmit(s,'leave');
+   disconnect(s);
+ }
+ function open(code='',local=false){
+   const old=saved(),link=code||invite();
+   if(room)disconnect(room);
+   const s=room={storage:store(),key:old.key||token(),local,loading:!local,error:'',note:'',seen:Date.now(),next:0};
+   if(!local)connect(s,link.toUpperCase()||old.id||'',!!old.id&&!link);
+ }
+ function mark(raw){
+   const s=room;if(!s||s.busy||s.loading||s.error)return;
+   if(s.local){s.at=Date.now()+3000;return}
+   s.busy=transmit(s,'ready',{look:JSON.parse(raw||'{}')});
+ }
+ function snapshot(s){
+   const m=s.m,a=m.players.find(p=>p.mine),b=m.players.find(p=>!p.mine);
+   return {round:m.round,left:Math.max(0,Math.ceil((m.at-time(s))/1000)),mine:a.scores,other:b.scores,
+     phase:a.phase,peerPhase:b.phase,pos:b.pos,first:m.players[0].mine,done:m.done,retry:!!s.retry,
+     dropped:!m.done&&(m.dropped||Date.now()-s.last>30000),silent:Math.floor((Date.now()-s.seen)/1000)};
+ }
+ function read(){
+   const s=room;if(!s)return '{}';
+   const m=s.m,at=m?.at||s.at||0,left=Math.max(0,Math.ceil((at-time(s))/1000));
+   const players=m?.players.map(({name,mine,ready})=>({name,mine,ready}))||[{name:'나',mine:true,ready:!!at}];
+   const go=!!at&&!left&&!s.error;
+   const result={players,canInvite:!!identity().id,left,go,loading:s.loading,online:!!m,error:s.error,pending:!!s.busy,map:m?.map??-1,
+     info:s.note||(m&&players.length===1?'자동 매칭 중 · 혼자 준비하면 봇과 출발해요':'')};
+   if(go&&players.length===2)result.duel={...snapshot(s),id:m.id,look:m.players.find(p=>!p.mine).look};
+   return JSON.stringify(result);
+ }
+ function sync(raw){
+   const s=room;if(!s?.m)return '{}';
+   const input=JSON.parse(raw),v=snapshot(s);
+   if(!v.done&&!v.dropped&&!v.left&&!s.busy&&!s.retry&&input.round===v.round&&
+      (Date.now()>=s.next||input.phase!==v.phase&&input.phase!=='fly')){
+     s.next=Date.now()+400;
+     transmit(s,'flight',input);
+   }
+   return JSON.stringify(v);
+ }
+ async function copy(){
+   const s=room;if(!s?.m)return;
+   try{await navigator.clipboard.writeText(s.m.id);s.note='방 코드 복사 완료 · '+s.m.id}
+   catch{window.prompt('방 코드',s.m.id)}
+ }
+ function enterCode(){
+   const id=window.prompt('방 코드 10자리를 입력하세요')?.trim().toUpperCase();
+   if(!id||id===room?.m?.id||room?.m?.at||room?.m?.players.length===2)return;
+   if(!/^[A-F0-9]{10}$/.test(id)){room.note='방 코드를 확인하세요';return}
+   open(id);
+ }
+ return {open:()=>{open()},close,offline:()=>{close();open('',true)},reconnect:()=>{close();open()},
+   enterCode,mark,read,sync,copy:()=>{copy()},invited:()=>!!(saved().id||invite()),retry:()=>{if(room){room.retry=false;room.next=0}}};
+})();
 async function launch(){
   if(location.protocol==="file:") throw Error("웹 서버에서 index.html을 열어 주세요.");
   if(typeof Engine==="undefined") throw Error("게임 파일을 불러오지 못했습니다. 페이지를 새로고침해 주세요.");
   const missing=Engine.getMissingFeatures({threads:false});
   if(missing.length) throw Error("브라우저에서 다음 기능을 사용할 수 없습니다. "+missing.join(", "));
-  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":8559368,"index.wasm":39509339},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
+  await window.AirHub.loadGame();
+  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck": 7958140, "index-wasm-00.bin": 19754670, "index-wasm-01.bin": 19754669},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
   const ready=new Promise(resolve=>window.addEventListener("air-ready",resolve,{once:true}));
   await game.startGame({canvas,onProgress(done,total){
     if(total>0){

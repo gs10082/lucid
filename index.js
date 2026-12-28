@@ -136,13 +136,48 @@ const Preloader = /** @constructor */ function () { // eslint-disable-line no-un
 		}), { headers: response.headers });
 	}
 
-	function loadFetch(file, tracker, fileSize, raw) {
+	async function loadFetch(file, tracker, fileSize, raw) {
 		tracker[file] = {
 			total: fileSize || 0,
 			loaded: 0,
 			done: false,
 		};
-		return fetch(file).then(function (response) {
+		
+        if (file === 'index.wasm' && raw) {
+            const parts = [["index-wasm-00.bin", 19754670], ["index-wasm-01.bin", 19754669]];
+            tracker[file].total = parts.reduce((sum, part) => sum + part[1], 0);
+            const responses = await Promise.all(parts.map(async ([name]) => {
+                const response = await fetch(name);
+                if (!response.ok || !response.body) throw Error('Failed loading ' + name);
+                return response;
+            }));
+            const readers = responses.map(r => r.body.getReader());
+            const progress = tracker[file];
+            let part = 0, bytes = 0;
+            const stream = new ReadableStream({
+                async pull(controller) {
+                    while (part < readers.length) {
+                        const {done, value} = await readers[part].read();
+                        if (!done) {
+                            bytes += value.byteLength;
+                            progress.loaded += value.byteLength;
+                            controller.enqueue(value);
+                            return;
+                        }
+                        if (bytes !== parts[part][1]) throw Error('Invalid size: ' + parts[part][0]);
+                        part++;
+                        bytes = 0;
+                    }
+                    progress.done = true;
+                    controller.close();
+                },
+                cancel(reason) {
+                    return Promise.all(readers.map(reader => reader.cancel(reason)));
+                }
+            });
+            return new Response(stream, {headers: {'Content-Type': 'application/wasm'}});
+        }
+return fetch(file).then(function (response) {
 			if (!response.ok) {
 				return Promise.reject(new Error(`Failed loading file '${file}'`));
 			}
