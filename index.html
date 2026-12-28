@@ -5,18 +5,21 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="theme-color" content="#081e34">
 <title>냅다 활공</title>
+<link rel="preload" as="image" href="title.webp">
 <style>
 * { box-sizing:border-box }
 html,body { margin:0; width:100%; height:100%; background:#061525; overflow:hidden; overscroll-behavior:none }
 body { display:grid; place-items:center; color:#f7fdff; font-family:system-ui,sans-serif; background:radial-gradient(ellipse at 50% 36%,#194964,#061525 78%); touch-action:none }
 main { position:relative; width:min(100vw,56.25vh); width:min(calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right)),calc((100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * .5625)); aspect-ratio:9/16; box-shadow:0 0 80px #0006 }
 canvas { display:block; width:100%!important; height:100%!important; outline:none; touch-action:none; -webkit-touch-callout:none; user-select:none }
-#loading { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:linear-gradient(165deg,#145984,#081e34 65%); text-align:center; padding:8%; gap:16px }
-strong { color:#ffcf4a; font-weight:1000; font-style:italic; font-size:clamp(26px,5vh,52px); text-shadow:0 4px #071729 }
-#status { font-weight:650; font-size:15px; line-height:1.65; word-break:keep-all }
-progress { width:70%; height:8px; border:0; border-radius:8px; overflow:hidden; background:#031426; accent-color:#45edc6 }
+#loading { position:absolute; inset:0; background:#061525 url("title.webp") center/100% 100% no-repeat; text-align:center; pointer-events:auto }
+#loadpanel { position:absolute; width:70%; left:15%; top:81%; color:white; text-shadow:0 2px 4px #001721; }
+#status { font-weight:800; font-size:clamp(13px,2.2vh,20px); line-height:1.45; word-break:keep-all; margin-bottom:10px }
+progress { display:block; width:100%; height:12px; padding:2px; border:1px solid #ffffffa0; border-radius:10px; overflow:hidden; background:#031426; accent-color:#ffcb38; appearance:none }
+progress[hidden]{display:none}
 progress::-webkit-progress-bar { background:#031426 }
-progress::-webkit-progress-value { background:#45edc6 }
+progress::-webkit-progress-value { border-radius:7px; background:linear-gradient(#ffe984,#ffb322) }
+progress::-moz-progress-bar { border-radius:7px; background:#ffcb38 }
 </style>
 <link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
 <link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
@@ -26,9 +29,10 @@ progress::-webkit-progress-value { background:#45edc6 }
 <main>
 <canvas width="540" height="960" id="canvas" tabindex="0" aria-label="냅다 활공"></canvas>
 <div id="loading" role="status">
-  <strong>냅다 활공</strong>
-  <progress id="meter" aria-label="불러온 용량"></progress>
-  <div id="status">비행 준비 중…</div>
+  <div id="loadpanel">
+    <div id="status">비행 준비 중…</div>
+    <progress id="meter" aria-label="불러온 용량"></progress>
+  </div>
   <noscript>게임 실행을 위해 자바스크립트를 켜 주세요.</noscript>
 </div>
 </main>
@@ -368,7 +372,7 @@ async function launch(){
   const missing=Engine.getMissingFeatures({threads:false});
   if(missing.length) throw Error("브라우저에서 다음 기능을 사용할 수 없습니다. "+missing.join(", "));
   await window.AirHub.loadGame();
-  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck": 7958652, "index-wasm-00.bin": 19754670, "index-wasm-01.bin": 19754669},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
+  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck": 8967036, "index-wasm-00.bin": 19754670, "index-wasm-01.bin": 19754669},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
   const ready=new Promise(resolve=>window.addEventListener("air-ready",resolve,{once:true}));
   await game.startGame({canvas,onProgress(done,total){
     if(total>0){
