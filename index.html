@@ -40,26 +40,34 @@ const label=document.getElementById("status");
 canvas.addEventListener("contextmenu",e=>e.preventDefault());
 // Godot calls the synchronous facade only after the asynchronous profile load.
 window.AirHub=(()=>{
-  const SAVE='airshow_progress_v1', BEST='best';
+  const SAVE='airshow_progress_v1:'+new URL('.',location.href).pathname.split('/')[1], BEST='best_cm';
   const uid=()=>String(window.HubGame?.user?.id||window.__HUB_USER__?.id||'');
   const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   let owner='',profile=null,confirmed=0,rows=[],mode='local',label='Guest',pending=null,writing=false;
   let loaded=false,dirty=false,ready=false,started=false,scoreTask=null,queuedPeak=0;
+  let notice='',scoreProblem='',retryAfter=0,refreshing=false;
   const localKey=()=>SAVE+':'+(owner?'user:'+owner:'guest');
   const valid=s=>s && typeof s.craft==='object' && s.craft && Array.isArray(s.history) && Array.isArray(s.owned);
   function cache(){
-    try{localStorage.setItem(localKey(),JSON.stringify({profile,confirmed,dirty}))}catch{}
+    try{localStorage.setItem(localKey(),JSON.stringify({profile,confirmed,dirty,unit:BEST}))}catch{}
   }
   function api(){
     if(owner && uid()===owner)return window.HubGame;
   }
-  async function call(key,...args){
+  // Serialize SDK requests, including cross-key writes after each landing.
+  let tail=Promise.resolve();
+  function call(key,...args){
+    const request=tail.then(()=>sendHub(key,...args));
+    tail=request.catch(()=>{});
+    return request;
+  }
+  async function sendHub(key,...args){
     const host=api();
     if(typeof host?.[key]!=='function')throw Error('unavailable');
     let timer;
     try{
       const result=await Promise.race([host[key](...args),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),5000)})]);
-      if(uid()!==owner||result===false)throw Error('unavailable');
+      if(uid()!==owner||result===false||result?.ok===false||result?.error)throw Error('unavailable');
       return result;
     }catch(e){
       const code=String(e?.status||e?.response?.status||e?.message||'').match(/\b[45]\d\d\b/)?.[0];
@@ -68,7 +76,7 @@ window.AirHub=(()=>{
     }finally{clearTimeout(timer)}
   }
   async function loadGame(){
-    for(let i=0;i<15 && (!uid()||!window.HubGame?.load);i++)await delay(80);
+
     owner=uid();
     const user=window.HubGame?.user||window.__HUB_USER__;
     label=owner?(user?.username||user?.name||'플레이어'):'Guest';
@@ -77,7 +85,8 @@ window.AirHub=(()=>{
     if(valid(saved?.profile)){
       profile=saved.profile;
       dirty=!!saved.dirty;
-      confirmed=Number(saved.confirmed)||0;
+      profile.flight_best=Math.max(Number(saved.confirmed)||0,profile.flight_best||0);
+      confirmed=saved.unit===BEST?Number(saved.confirmed)||0:0;
     }
     if(api()?.load){
       try{
@@ -104,7 +113,8 @@ window.AirHub=(()=>{
   }
   // Coalesce concurrent results and leaderboard requests. Never submit from a profile save.
   function syncPeak(value){
-    if(!started||!Number.isFinite(value)||value<=confirmed)return scoreTask;
+    value=Math.round(value*100)/100;
+    if(!started||!api()?.submitScore||!Number.isFinite(value)||value<=confirmed||Date.now()<retryAfter)return scoreTask;
     queuedPeak=Math.max(value,queuedPeak);
     if(!scoreTask)scoreTask=(async()=>{
       try{
@@ -113,7 +123,10 @@ window.AirHub=(()=>{
           queuedPeak=0;
           await submitPeak(next);
         }
-      }catch{}finally{scoreTask=null}
+      }catch(e){
+        retryAfter=Date.now()+60000;
+        scoreProblem='점수 전송 대기 · 기록은 기기에 저장됨';
+      }finally{scoreTask=null}
     })();
     return scoreTask;
   }
@@ -121,16 +134,22 @@ window.AirHub=(()=>{
     if(!api()?.submitScore||!(value>confirmed))return;
     // Never overwrite another device's higher result on a failed read.
     const prior=Number((await call('load',BEST))??0);
-    if(!Number.isFinite(prior))return;
-    confirmed=Math.max(confirmed,prior);
-    if(value<=confirmed)return;
-    await call('submitScore',BEST,value);
-    await call('save',BEST,value);
-    confirmed=value;
+    if(!Number.isSafeInteger(prior)||prior<0)throw Error('invalid best');
+    scoreProblem='';
+    const cm=Math.round(value*100);
+    if(!Number.isSafeInteger(cm)||cm<=0)return;
+    confirmed=Math.max(confirmed,prior/100);
+    if(cm>prior){
+      await call('submitScore',BEST,cm);
+      await call('save',BEST,cm);
+      confirmed=cm/100;
+    }
+    if(profile)profile.flight_best=Math.max(profile.flight_best||0,confirmed);
     cache();
   }
   async function saveGame(data){
     if(!ready||owner!==uid())return;
+    data.flight_best=Math.max(data.flight_best||0,confirmed);
     profile=data;
     dirty=true;
     cache();
@@ -154,26 +173,66 @@ window.AirHub=(()=>{
       }
     }finally{writing=false}
   }
+  function sortBoard(result){
+    return result.filter(r=>r&&Number.isFinite(Number(r.value))&&Number(r.value)>0)
+      .map(r=>({username:String(r.username||'플레이어').slice(0,40),value:Number(r.value),updated_at:r.updated_at||''}))
+      .sort((a,b)=>b.value-a.value||(Date.parse(a.updated_at)||0)-(Date.parse(b.updated_at)||0)).slice(0,10);
+  }
+  function deviceBoard(){
+    const list=[];
+    for(const item of profile?.history||[]){
+      if(!Array.isArray(item?.[4]))continue;
+      item[4].forEach((value,i)=>list.push({username:item[0]+'회 대회 · '+(i+1)+'차',value}));
+    }
+    const peak=profile?.flight_best||0;
+    if(peak&&!list.some(row=>row.value===peak))list.push({username:'내 최고 기록',value:peak});
+    return sortBoard(list);
+  }
   async function refresh(){
-    mode='loading';
+    if(refreshing)return;
+    refreshing=true;
+    notice='';
+    const boardKey=localKey()+':top:'+BEST;
     try{
+      if(!api()?.getLeaderboard){
+        rows=deviceBoard();mode=rows.length?'device':'local';return;
+      }
+      try{rows=sortBoard(JSON.parse(localStorage.getItem(boardKey)||'[]'))}catch{rows=[]}
+      mode=rows.length?'cached':'loading';
       if(profile)await syncPeak(profile.flight_best);
       const result=await call('getLeaderboard',BEST,10);
-      if(!Array.isArray(result))throw Error('no board');
-      rows=result.filter(r=>r&&Number.isFinite(Number(r.value))&&Number(r.value)>0)
-        .map(r=>({username:String(r.username||'플레이어').slice(0,40),value:Number(r.value),updated_at:r.updated_at||''}))
-        .sort((a,b)=>b.value-a.value||Date.parse(a.updated_at)-Date.parse(b.updated_at)).slice(0,10);
+      const list=result?.data?.items??result?.items??result?.data??result;
+      if(!Array.isArray(list))throw Error('no board');
+      rows=sortBoard(list).map(row=>({...row,value:row.value/100}));
       mode='global';
-    }catch{rows=[];mode='local'}
+      notice=scoreProblem||(!rows.length&&profile?.flight_best?'서버 순위 없음 · 내 최고 기록 표시':'');
+      try{localStorage.setItem(boardKey,JSON.stringify(rows))}catch{}
+    }catch{
+      mode=rows.length?'cached':'local';
+      if(!rows.length)notice='순위 조회 실패 · 이 기기의 기록';
+    }finally{refreshing=false}
   }
   window.addEventListener('online',()=>{if(started&&profile&&dirty)saveGame(profile)});
   return {loadGame,beginPlay,finishFlight:value=>{syncPeak(value)},read:()=>JSON.stringify(profile),guest:()=>!owner,peak:()=>confirmed,
     save:raw=>{const data=JSON.parse(raw);data.saved_at=Date.now();saveGame(data)},
-    refresh:()=>{refresh()},board:()=>JSON.stringify({mode,rows,label})};
+    refresh:()=>{refresh()},board:()=>JSON.stringify({mode,rows,label,notice})};
 })();
 window.AirRoom=(()=>{
- const endpoint='wss://airshow-multiplayer.yunsik1124-f88.workers.dev/match';
- const identity=()=>window.HubGame?.user||window.__HUB_USER__||{};
+ const pagesBuild=true;
+ const project=new URL('.',location.href).pathname.split('/')[1]||'~';
+ const endpoint='wss://airshow-multiplayer.yunsik1124-f88.workers.dev'+(pagesBuild?'/pages/'+encodeURIComponent(project):'/match');
+ function guest(){
+   const storage='airshow:pilot:'+project;
+   let alias;
+   try{alias=localStorage.getItem(storage)}catch{}
+   if(!/^파일럿 [0-9]{5}$/.test(alias)){
+     alias='파일럿 '+(10000+crypto.getRandomValues(new Uint32Array(1))[0]%90000);
+     try{localStorage.setItem(storage,alias)}catch{}
+   }
+   return {id:'guest',username:alias};
+ }
+ const visitor=pagesBuild?guest():null;
+ const identity=()=>visitor||window.HubGame?.user||window.__HUB_USER__||{};
  const store=()=>'airshow:own:'+endpoint+':'+(identity().id||'local');
  const invite=()=>new URL(location.href).searchParams.get('match')||'';
  function saved(){try{return JSON.parse(sessionStorage.getItem(store()))||{}}catch{return {}}}
@@ -199,8 +258,8 @@ window.AirRoom=(()=>{
  function connect(s,id,restore){
    disconnect(s);
    if(room!==s)return;
-   if(!identity().id||!window.HubGame||s.storage!==store()){
-     s.loading=false;s.error='Hub 로그인 후 참가하세요';return;
+   if(!identity().id||(!pagesBuild&&!window.HubGame)||s.storage!==store()){
+     s.loading=false;s.error=pagesBuild?'페이지를 새로고침하세요':'Hub 로그인 후 참가하세요';return;
    }
    let ws;
    try{ws=s.ws=new WebSocket(endpoint)}
@@ -309,7 +368,7 @@ async function launch(){
   const missing=Engine.getMissingFeatures({threads:false});
   if(missing.length) throw Error("브라우저에서 다음 기능을 사용할 수 없습니다. "+missing.join(", "));
   await window.AirHub.loadGame();
-  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck": 7958140, "index-wasm-00.bin": 19754670, "index-wasm-01.bin": 19754669},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
+  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck": 7958652, "index-wasm-00.bin": 19754670, "index-wasm-01.bin": 19754669},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
   const ready=new Promise(resolve=>window.addEventListener("air-ready",resolve,{once:true}));
   await game.startGame({canvas,onProgress(done,total){
     if(total>0){
