@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<title>합치다 보니 신이되었다</title>
+<link rel="icon" href="assets/icon.png">
+<style>
+*{box-sizing:border-box}
+html,body{width:100%;height:100%;margin:0;overflow:hidden;overscroll-behavior:none;background:#0b0f14;color:#e8f0ff;font-family:system-ui,sans-serif}
+#screen{position:fixed;inset:env(safe-area-inset-top,0) env(safe-area-inset-right,0) env(safe-area-inset-bottom,0) env(safe-area-inset-left,0)}
+canvas{display:block;width:100%;height:100%;outline:0;touch-action:none}
+#boot{position:absolute;inset:0;display:flex;align-items:center;justify-content:flex-end;flex-direction:column;isolation:isolate;background:#10192a;transition:opacity .2s}
+#boot img,#boot::after{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#boot img{z-index:-2;object-fit:cover;object-position:center}
+#boot::after{content:"";z-index:-1;background:linear-gradient(transparent 61%,#050c194d 74%,#050b19b8 91%,#060d19db)}
+#loading{display:flex;flex-direction:column;align-items:center;gap:12px;margin-bottom:clamp(20px,9vh,104px);max-width:calc(100% - 40px);text-align:center}
+#loading p{font-size:14px;font-weight:600;color:#fff6e1;line-height:1.5;margin:0;overflow-wrap:anywhere;text-shadow:0 2px 6px #000;font-variant-numeric:tabular-nums}
+progress{appearance:none;display:block;border:0;background:#fff3d638;color:#ffdb95;width:min(60vw,260px);height:5px;border-radius:8px;overflow:hidden;box-shadow:0 1px 6px #0004}
+progress::-webkit-progress-bar{background:transparent}
+progress::-webkit-progress-value{background:linear-gradient(90deg,#ebae54,#ffe2a1,#fff3cc);border-radius:8px}
+progress::-moz-progress-bar{background:linear-gradient(90deg,#ebae54,#ffe2a1,#fff3cc);border-radius:8px}
+button{font:inherit;font-weight:600;color:#241704;background:#ffdb95;border:none;border-radius:12px;padding:12px 22px;cursor:pointer}
+#boot:has(button:not([hidden])) #loading{max-height:65%;overflow:auto;background:#101a2bf2;padding:20px;border-radius:16px}
+@media(max-height:460px){#loading{gap:8px;margin-bottom:6vh}#boot::after{background:linear-gradient(transparent 56%,#050b19d9)}}
+
+</style>
+</head>
+<body>
+<main id="screen">
+<canvas id="canvas" tabindex="0" aria-label="합치다 보니 신이되었다">이 게임은 WebGL 2가 필요합니다.</canvas>
+<div id="boot" role="status">
+<img alt="합치다 보니 신이되었다" fetchpriority="high">
+<div id="loading">
+<progress max="1" value="0" aria-label="게임 로딩"></progress>
+<p>게임을 준비하는 중…</p>
+<button type="button" hidden>다시 시도</button>
+</div>
+</div>
+</main>
+<script src="assets/hub.js"></script>
+<script>
+(() => {
+  const art = document.querySelector('#boot img');
+  function showTitle() {
+    const src = window.MergeHub?.forestTitle?.() ? 'assets/title-forest.webp' : 'assets/title.webp';
+    if (art.isConnected && art.getAttribute('src') !== src) art.src = src;
+  }
+  // Start the matching illustration before the engine script downloads.
+  showTitle();
+  window.MergeHub?.boot().then(showTitle);
+})();
+</script>
+<script id="godot-loader" src="assets/game.js"></script>
+<script>
+(() => {
+  'use strict';
+  const canvas = document.getElementById('canvas');
+  const boot = document.getElementById('boot');
+  const status = boot.querySelector('p');
+  const meter = boot.querySelector('progress');
+  const retry = boot.querySelector('button');
+  const config = {"args": [], "canvasResizePolicy": 0, "emscriptenPoolSize": 8, "ensureCrossOriginIsolationHeaders": true, "experimentalVK": true, "fileSizes": {"assets/game.pck": 18744164}, "focusCanvas": true, "gdextensionLibs": [], "godotPoolSize": 4};
+  const manifest = {"wasm": [{"url": "assets/wasm-01.bin", "size": 20000000}, {"url": "assets/wasm-02.bin", "size": 19509339}]};
+  const splits = Object.create(null);
+  config.executable = document.getElementById('godot-loader').getAttribute('src').slice(0, -3);
+  // Only the engine sees the logical filenames. The manifest lists published URLs.
+  for (const [type, chunks] of Object.entries(manifest)) {
+    const logical = config.executable + '.' + type;
+    splits[logical] = chunks;
+    config.fileSizes[logical] = chunks.reduce((sum, part) => sum + part.size, 0);
+  }
+  // Keep input and UI in CSS pixels, rasterize up to two physical pixels per axis.
+  const density = window.devicePixelRatio >= 1.5 ? 2 : 1;
+  function fit() {
+    const w = canvas.clientWidth * density, h = canvas.clientHeight * density;
+    if (w && h && (canvas.width !== w || canvas.height !== h)) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+  }
+  fit();
+  new ResizeObserver(fit).observe(document.getElementById('screen'));
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  retry.onclick = () => location.reload();
+  function failure(reason) {
+    if (!boot.isConnected) return;
+    status.textContent = String(reason);
+    retry.hidden = false;
+  }
+  const timeout = setTimeout(() => failure('불러오기가 지연되고 있습니다. 네트워크 연결을 확인해주세요.'), 90000);
+  window.MergeShell = {
+    density,
+    ready() {
+      clearTimeout(timeout);
+      meter.value = 1;
+      boot.style.opacity = '0';
+      boot.style.pointerEvents = 'none';
+      setTimeout(() => boot.remove(), 220);
+      canvas.focus({preventScroll:true});
+    },
+    // Only the Godot preloader uses this function. Platform requests are untouched.
+    async fetch(file) {
+      const parts = splits[file];
+      if (!parts) return fetch(file);
+      const responses = await Promise.all(parts.map(async ({url}) => {
+        const response = await fetch(url);
+        if (!response.ok) throw Error(url + ' ' + response.status);
+        return response;
+      }));
+      let i = 0, length = 0, reader;
+      const stream = new ReadableStream({
+        async pull(controller) {
+          while (i < responses.length) {
+            if (!reader) reader = responses[i].body.getReader();
+            const {value, done} = await reader.read();
+            if (!done) {
+              length += value.byteLength;
+              controller.enqueue(value);
+              return;
+            }
+            if (length !== parts[i].size) throw Error('게임 파일이 불완전합니다.');
+            reader.releaseLock();
+            reader = null;
+            ++i;
+            length = 0;
+          }
+          controller.close();
+        },
+        cancel(reason) { if (reader) return reader.cancel(reason); }
+      });
+      return new Response(stream,{headers:{'Content-Type':file.endsWith('.wasm')?'application/wasm':'application/octet-stream',
+        'Content-Length':String(config.fileSizes[file])}});
+    }
+  };
+  async function start() {
+    if (location.protocol === 'file:') throw Error('웹 서버 또는 플레이그라운드에서 열어주세요.');
+    if (!window.Engine || !window.MergeHub) throw Error('게임 파일을 불러오지 못했습니다.');
+    if (!Engine.isWebGLAvailable(2)) throw Error('WebGL 2를 지원하는 브라우저에서 열어주세요.');
+    config.canvas = canvas;
+    config.onProgress = (current,total) => {
+      if (!total) return;
+      const p = Math.min(1,current / total);
+      if (!retry.hidden) return;
+      meter.value = p;
+      status.textContent = p < 1 ? '불러오는 중  ' + Math.floor(p*100) + '%' : '저장 기록을 확인하는 중…';
+    };
+    const engine = new Engine(config);
+    await engine.startGame();
+  }
+  start().catch(failure);
+})();
+</script>
+</body>
+</html>

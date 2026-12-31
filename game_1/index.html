@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#081e34">
+<title>냅다 활공</title>
+<link rel="preload" as="image" href="title.webp">
+<style>
+* { box-sizing:border-box }
+html,body { margin:0; width:100%; height:100%; background:#061525; overflow:hidden; overscroll-behavior:none }
+body { display:grid; place-items:center; color:#f7fdff; font-family:system-ui,sans-serif; background:radial-gradient(ellipse at 50% 36%,#194964,#061525 78%); touch-action:none }
+main { position:relative; width:min(100vw,56.25vh); width:min(calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right)),calc((100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * .5625)); aspect-ratio:9/16; box-shadow:0 0 80px #0006 }
+canvas { display:block; width:100%!important; height:100%!important; outline:none; touch-action:none; -webkit-touch-callout:none; user-select:none }
+#loading { position:absolute; inset:0; background:#061525 url("title.webp") center/100% 100% no-repeat; text-align:center; pointer-events:auto }
+#loadpanel { position:absolute; width:70%; left:15%; top:81%; color:white; text-shadow:0 2px 4px #001721; }
+#status { font-weight:800; font-size:clamp(13px,2.2vh,20px); line-height:1.45; word-break:keep-all; margin-bottom:10px }
+progress { display:block; width:100%; height:12px; padding:2px; border:1px solid #ffffffa0; border-radius:10px; overflow:hidden; background:#031426; accent-color:#ffcb38; appearance:none }
+progress[hidden]{display:none}
+progress::-webkit-progress-bar { background:#031426 }
+progress::-webkit-progress-value { border-radius:7px; background:linear-gradient(#ffe984,#ffb322) }
+progress::-moz-progress-bar { border-radius:7px; background:#ffcb38 }
+</style>
+<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+
+</head>
+<body>
+<main>
+<canvas width="540" height="960" id="canvas" tabindex="0" aria-label="냅다 활공"></canvas>
+<div id="loading" role="status">
+  <div id="loadpanel">
+    <div id="status">비행 준비 중…</div>
+    <progress id="meter" aria-label="불러온 용량"></progress>
+  </div>
+  <noscript>게임 실행을 위해 자바스크립트를 켜 주세요.</noscript>
+</div>
+</main>
+<script src="index.js"></script>
+<script>
+const canvas=document.getElementById("canvas");
+const meter=document.getElementById("meter");
+const label=document.getElementById("status");
+canvas.addEventListener("contextmenu",e=>e.preventDefault());
+// Physical codes stay stable across macOS input sources and keyboard layouts.
+window.AirKeys=(()=>{
+  const bits={KeyW:1,ArrowUp:1,KeyS:2,ArrowDown:2,KeyA:4,ArrowLeft:4,KeyD:8,ArrowRight:8};
+  const held=new Set();
+  const clear=()=>held.clear();
+  const editable=e=>e.target?.isContentEditable||/^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName);
+  const code=e=>e.code&&e.code!=='Unidentified'?e.code:
+    (/^[wasd]$/i.test(e.key)?'Key'+e.key.toUpperCase():e.key);
+  window.addEventListener('keydown',e=>{
+    if(e.metaKey||e.altKey||e.ctrlKey||editable(e)){clear();return}
+    const key=code(e);
+    if(!Object.hasOwn(bits,key))return;
+    held.add(key);
+    if(e.cancelable)e.preventDefault();
+  },true);
+  window.addEventListener('keyup',e=>held.delete(code(e)),true);
+  window.addEventListener('blur',clear);
+  document.addEventListener('visibilitychange',clear);
+  canvas.addEventListener('pointerdown',()=>canvas.focus({preventScroll:true}));
+  return {read(){let mask=0;for(const k of held)mask|=bits[k];return mask}};
+})();
+// Godot calls the synchronous facade only after the asynchronous profile load.
+window.AirHub=(()=>{
+  const SAVE='airshow_progress_v1:'+new URL('.',location.href).pathname.split('/')[1], BEST='best_cm';
+  const uid=()=>String(window.HubGame?.user?.id||window.__HUB_USER__?.id||'');
+  const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  let owner='',profile=null,confirmed=0,rows=[],mode='local',label='Guest',pending=null,writing=false;
+  let loaded=false,dirty=false,ready=false,started=false,scoreTask=null,queuedPeak=0;
+  let notice='',scoreProblem='',retryAfter=0,refreshing=false;
+  const localKey=()=>SAVE+':'+(owner?'user:'+owner:'guest');
+  const valid=s=>s && typeof s.craft==='object' && s.craft && Array.isArray(s.history) && Array.isArray(s.owned);
+  function cache(){
+    try{localStorage.setItem(localKey(),JSON.stringify({profile,confirmed,dirty,unit:BEST}))}catch{}
+  }
+  function api(){
+    if(owner && uid()===owner)return window.HubGame;
+  }
+  // Serialize SDK requests, including cross-key writes after each landing.
+  let tail=Promise.resolve();
+  function call(key,...args){
+    const request=tail.then(()=>sendHub(key,...args));
+    tail=request.catch(()=>{});
+    return request;
+  }
+  async function sendHub(key,...args){
+    const host=api();
+    if(typeof host?.[key]!=='function')throw Error('unavailable');
+    let timer;
+    try{
+      const result=await Promise.race([host[key](...args),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),5000)})]);
+      if(uid()!==owner||result===false||result?.ok===false||result?.error)throw Error('unavailable');
+      return result;
+    }catch(e){
+      const code=String(e?.status||e?.response?.status||e?.message||'').match(/\b[45]\d\d\b/)?.[0];
+      console.warn('[AirHub]',key,args[0]===BEST?'best':'progress',code||'unavailable');
+      throw e;
+    }finally{clearTimeout(timer)}
+  }
+  async function loadGame(){
+
+    owner=uid();
+    const user=window.HubGame?.user||window.__HUB_USER__;
+    label=owner?(user?.username||user?.name||'플레이어'):'Guest';
+    let saved;
+    try{saved=JSON.parse(localStorage.getItem(localKey()))}catch{}
+    if(valid(saved?.profile)){
+      profile=saved.profile;
+      dirty=!!saved.dirty;
+      profile.flight_best=Math.max(Number(saved.confirmed)||0,profile.flight_best||0);
+      confirmed=saved.unit===BEST?Number(saved.confirmed)||0:0;
+    }
+    if(api()?.load){
+      try{
+        const remote=await call('load',SAVE);
+        loaded=true;
+        if(valid(remote)){
+          const peak=Math.max(profile?.flight_best||0,remote.flight_best||0);
+          if(!dirty || (remote.saved_at||0)>(profile?.saved_at||0)){
+            profile=remote;
+            dirty=false;
+          }
+          profile.flight_best=peak;
+        }
+        if(profile)profile.flight_best=Math.max(confirmed,profile.flight_best||0);
+        cache();
+      }catch{}
+    }
+    ready=true;
+  }
+  function beginPlay(){
+    if(started)return;
+    started=true;
+    if(loaded&&dirty&&profile)saveGame(profile);
+  }
+  // Coalesce concurrent results and leaderboard requests. Never submit from a profile save.
+  function syncPeak(value){
+    value=Math.round(value*100)/100;
+    if(!started||!api()?.submitScore||!Number.isFinite(value)||value<=confirmed||Date.now()<retryAfter)return scoreTask;
+    queuedPeak=Math.max(value,queuedPeak);
+    if(!scoreTask)scoreTask=(async()=>{
+      try{
+        while(queuedPeak>confirmed){
+          const next=queuedPeak;
+          queuedPeak=0;
+          await submitPeak(next);
+        }
+      }catch(e){
+        retryAfter=Date.now()+60000;
+        scoreProblem='점수 전송 대기 · 기록은 기기에 저장됨';
+      }finally{scoreTask=null}
+    })();
+    return scoreTask;
+  }
+  async function submitPeak(value){
+    if(!api()?.submitScore||!(value>confirmed))return;
+    // Never overwrite another device's higher result on a failed read.
+    const prior=Number((await call('load',BEST))??0);
+    if(!Number.isSafeInteger(prior)||prior<0)throw Error('invalid best');
+    scoreProblem='';
+    const cm=Math.round(value*100);
+    if(!Number.isSafeInteger(cm)||cm<=0)return;
+    confirmed=Math.max(confirmed,prior/100);
+    if(cm>prior){
+      await call('submitScore',BEST,cm);
+      await call('save',BEST,cm);
+      confirmed=cm/100;
+    }
+    if(profile)profile.flight_best=Math.max(profile.flight_best||0,confirmed);
+    cache();
+  }
+  async function saveGame(data){
+    if(!ready||owner!==uid())return;
+    data.flight_best=Math.max(data.flight_best||0,confirmed);
+    profile=data;
+    dirty=true;
+    cache();
+    if(!api()?.save)return;
+    pending=data;
+    if(writing)return;
+    writing=true;
+    try{
+      while(pending&&api()){
+        const next=pending;
+        pending=null;
+        try{
+          if(!loaded){
+            const existing=await call('load',SAVE);
+            if(valid(existing))continue;
+            loaded=true;
+          }
+          await call('save',SAVE,next);
+          if(next===profile){dirty=false;cache()}
+        }catch{}
+      }
+    }finally{writing=false}
+  }
+  function sortBoard(result){
+    return result.filter(r=>r&&Number.isFinite(Number(r.value))&&Number(r.value)>0)
+      .map(r=>({username:String(r.username||'플레이어').slice(0,40),value:Number(r.value),updated_at:r.updated_at||''}))
+      .sort((a,b)=>b.value-a.value||(Date.parse(a.updated_at)||0)-(Date.parse(b.updated_at)||0)).slice(0,10);
+  }
+  function deviceBoard(){
+    const list=[];
+    for(const item of profile?.history||[]){
+      if(!Array.isArray(item?.[4]))continue;
+      item[4].forEach((value,i)=>list.push({username:item[0]+'회 대회 · '+(i+1)+'차',value}));
+    }
+    const peak=profile?.flight_best||0;
+    if(peak&&!list.some(row=>row.value===peak))list.push({username:'내 최고 기록',value:peak});
+    return sortBoard(list);
+  }
+  async function refresh(){
+    if(refreshing)return;
+    refreshing=true;
+    notice='';
+    const boardKey=localKey()+':top:'+BEST;
+    try{
+      if(!api()?.getLeaderboard){
+        rows=deviceBoard();mode=rows.length?'device':'local';return;
+      }
+      try{rows=sortBoard(JSON.parse(localStorage.getItem(boardKey)||'[]'))}catch{rows=[]}
+      mode=rows.length?'cached':'loading';
+      if(profile)await syncPeak(profile.flight_best);
+      const result=await call('getLeaderboard',BEST,10);
+      const list=result?.data?.items??result?.items??result?.data??result;
+      if(!Array.isArray(list))throw Error('no board');
+      rows=sortBoard(list).map(row=>({...row,value:row.value/100}));
+      mode='global';
+      notice=scoreProblem||(!rows.length&&profile?.flight_best?'서버 순위 없음 · 내 최고 기록 표시':'');
+      try{localStorage.setItem(boardKey,JSON.stringify(rows))}catch{}
+    }catch{
+      mode=rows.length?'cached':'local';
+      if(!rows.length)notice='순위 조회 실패 · 이 기기의 기록';
+    }finally{refreshing=false}
+  }
+  window.addEventListener('online',()=>{if(started&&profile&&dirty)saveGame(profile)});
+  return {loadGame,beginPlay,finishFlight:value=>{syncPeak(value)},read:()=>JSON.stringify(profile),guest:()=>!owner,peak:()=>confirmed,
+    save:raw=>{const data=JSON.parse(raw);data.saved_at=Date.now();saveGame(data)},
+    refresh:()=>{refresh()},board:()=>JSON.stringify({mode,rows,label,notice})};
+})();
+window.AirRoom=(()=>{
+ const pagesBuild=true;
+ const project=new URL('.',location.href).pathname.split('/')[1]||'~';
+ const endpoint='wss://airshow-multiplayer.yunsik1124-f88.workers.dev/six'+(pagesBuild?'/pages/'+encodeURIComponent(project):'/match');
+ function guest(){
+   const storage='airshow:pilot:'+project;
+   let alias;
+   try{alias=localStorage.getItem(storage)}catch{}
+   if(!/^파일럿 [0-9]{5}$/.test(alias)){
+     alias='파일럿 '+(10000+crypto.getRandomValues(new Uint32Array(1))[0]%90000);
+     try{localStorage.setItem(storage,alias)}catch{}
+   }
+   return {id:'guest',username:alias};
+ }
+ const visitor=pagesBuild?guest():null;
+ const identity=()=>visitor||window.HubGame?.user||window.__HUB_USER__||{};
+ const store=()=>'airshow:own:'+endpoint+':'+(identity().id||'local');
+ const invite=()=>new URL(location.href).searchParams.get('match')||'';
+ function saved(){try{return JSON.parse(sessionStorage.getItem(store()))||{}}catch{return {}}}
+ function remember(s){try{sessionStorage.setItem(s.storage,JSON.stringify({id:s.m.id,key:s.key}))}catch{}}
+ const token=()=>Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');
+
+ let room;
+ const time=s=>Date.now()+(s.offset||0);
+ function error(e){
+   return ({403:'접속 권한을 확인하세요',404:'방이 만료됐어요 · 다시 연결하세요',409:'방이 가득 찼거나 출발했어요',410:'방이 종료됐어요',429:'잠시 후 다시 연결하세요'})[e.status]||'매칭 서버 연결 실패 · 서버 주소 확인';
+ }
+ function transmit(s,op,data={}){
+   if(!s.local&&s.storage===store()&&identity().id&&s.ws?.readyState===1){
+     s.ws.send(JSON.stringify({...data,op,key:s.key,id:data.id||s.m?.id}));
+     return true;
+   }
+   return false;
+ }
+ function disconnect(s){
+   clearTimeout(s.timeout);clearInterval(s.ping);clearTimeout(s.resume);
+   const ws=s.ws;s.ws=null;ws?.close();
+ }
+ function connect(s,id,restore){
+   disconnect(s);
+   if(room!==s)return;
+   if(!identity().id||(!pagesBuild&&!window.HubGame)||s.storage!==store()){
+     s.loading=false;s.error=pagesBuild?'페이지를 새로고침하세요':'Hub 로그인 후 참가하세요';return;
+   }
+   let ws;
+   try{ws=s.ws=new WebSocket(endpoint)}
+   catch{s.loading=false;s.error='WebSocket 연결 제한';return}
+   s.timeout=setTimeout(()=>{if(s.ws===ws)ws.close()},9000);
+   ws.onopen=()=>{
+     s.start=Date.now();
+     transmit(s,restore?'restore':'open',{id,name:identity().username||identity().name||''});
+   };
+   ws.onmessage=e=>{
+     if(room!==s||s.ws!==ws)return;
+     const m=JSON.parse(e.data);
+     clearTimeout(s.timeout);
+     if(m.error){
+       if(restore&&!s.m&&m.error===404){clear(s);connect(s,'',false);return}
+       if(s.m?.at){s.m.dropped=true;disconnect(s);return}
+       s.error=error({status:m.error});s.loading=false;s.busy=false;disconnect(s);return;
+     }
+     if(s.start){
+       s.offset=m.now-(s.start+Date.now())/2;s.start=0;
+       s.ping=setInterval(()=>{if(!transmit(s,'watch'))disconnect(s)},6000);
+     }
+     s.last=Date.now();s.loading=false;s.busy=false;s.note='';s.retry=false;
+     if(m.at&&s.m?.id===m.id)m.players.forEach((p,i)=>p.look??=s.m.players[i]?.look);
+     s.m=m;
+     remember(s);
+     if(m.done||m.dropped)disconnect(s);
+   };
+   ws.onclose=()=>{
+     if(room!==s||s.ws!==ws)return;
+     disconnect(s);
+     if(s.m&&Date.now()-s.last<26000){
+       s.note='서버 재연결 중…';s.busy=true;
+       s.resume=setTimeout(()=>connect(s,s.m.id,true),1400);
+     }else if(!s.m?.at){
+       s.loading=false;s.busy=false;s.error='매칭 서버 연결 실패 · WSS';
+     }
+   };
+ }
+ function clear(s){
+   try{sessionStorage.removeItem(s.storage)}catch{}
+   if(invite()){const u=new URL(location.href);u.searchParams.delete('match');history.replaceState(null,'',u)}
+ }
+ function close(){
+   const s=room;room=null;
+   if(!s)return;
+   clear(s);
+   if(s.m&&!s.local)transmit(s,'leave');
+   disconnect(s);
+ }
+ function open(code='',local=false){
+   const old=saved(),link=code||invite();
+   if(room)disconnect(room);
+   const s=room={storage:store(),key:old.key||token(),local,loading:!local,error:'',note:'',seen:Date.now(),next:0};
+   if(!local)connect(s,link.toUpperCase()||old.id||'',!!old.id&&!link);
+ }
+ function mark(raw){
+   const s=room;if(!s||s.busy||s.loading||s.error)return;
+   if(s.local){s.at=Date.now()+3000;return}
+   s.busy=transmit(s,'ready',{look:JSON.parse(raw||'{}')});
+ }
+ function snapshot(s,initial=false){
+   const m=s.m,slot=m.players.findIndex(p=>p.mine),a=m.players[slot];
+   const lanes=[2,3,1,4,0,5];
+   const peers=[];
+   m.players.forEach((p,i)=>{
+     if(i===slot)return;
+     const lane=lanes[i===0?slot:i];
+     peers.push({slot:i,lane,name:p.name,phase:p.phase,scores:p.scores,pos:p.pos,ai:p.ai,away:p.away,
+       goals:p.goals||[],look:initial?p.look:undefined});
+   });
+   return {round:m.round,left:Math.max(0,Math.ceil((m.at-time(s))/1000)),mine:a.scores,slot,peers,
+     phase:a.phase,done:m.done,retry:!!s.retry,dropped:!m.done&&(m.dropped||Date.now()-s.last>30000)};
+ }
+ function read(){
+   const s=room;if(!s)return '{}';
+   const m=s.m,at=m?.at||s.at||0,left=Math.max(0,Math.ceil((at-time(s))/1000));
+   const players=m?.players.map(({name,mine,ready})=>({name,mine,ready}))||[{name:'나',mine:true,ready:!!at}];
+   const go=!!at&&!left&&!s.error;
+   const result={players,canInvite:!!identity().id,left,go,loading:s.loading,online:!!m,error:s.error,pending:!!s.busy,map:m?.map??-1,
+     info:s.note||(m&&players.length===1?'자동 매칭 중 · 혼자 준비하면 봇과 출발해요':'')};
+   if(go&&players.length>1)result.duel={...snapshot(s,true),id:m.id};
+   return JSON.stringify(result);
+ }
+ function sync(raw){
+   const s=room;if(!s?.m)return '{}';
+   const input=JSON.parse(raw),v=snapshot(s);
+   if(!v.done&&!v.dropped&&!v.left&&v.phase!=='ready'&&!s.busy&&!s.retry&&input.round===v.round&&
+      (Date.now()>=s.next||input.phase!==v.phase&&input.phase!=='fly')){
+     s.next=Date.now()+400;
+     transmit(s,'flight',input);
+   }
+   return JSON.stringify(v);
+ }
+ async function copy(){
+   const s=room;if(!s?.m)return;
+   try{await navigator.clipboard.writeText(s.m.id);s.note='방 코드 복사 완료 · '+s.m.id}
+   catch{window.prompt('방 코드',s.m.id)}
+ }
+ function enterCode(){
+   const id=window.prompt('방 코드 10자리를 입력하세요')?.trim().toUpperCase();
+   if(!id||id===room?.m?.id||room?.m?.at||room?.m?.players.length>=6)return;
+   if(!/^[A-F0-9]{10}$/.test(id)){room.note='방 코드를 확인하세요';return}
+   open(id);
+ }
+ return {open:()=>{open()},close,offline:()=>{close();open('',true)},reconnect:()=>{close();open()},
+   enterCode,mark,read,sync,copy:()=>{copy()},invited:()=>!!(saved().id||invite()),retry:()=>{if(room){room.retry=false;room.next=0}}};
+})();
+async function launch(){
+  if(location.protocol==="file:") throw Error("웹 서버에서 index.html을 열어 주세요.");
+  if(typeof Engine==="undefined") throw Error("게임 파일을 불러오지 못했습니다. 페이지를 새로고침해 주세요.");
+  const missing=Engine.getMissingFeatures({threads:false});
+  if(missing.length) throw Error("브라우저에서 다음 기능을 사용할 수 없습니다. "+missing.join(", "));
+  await window.AirHub.loadGame();
+  const game=new Engine({"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck": 8971260, "index-wasm-00.bin": 19754670, "index-wasm-01.bin": 19754669},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4});
+  const ready=new Promise(resolve=>window.addEventListener("air-ready",resolve,{once:true}));
+  await game.startGame({canvas,onProgress(done,total){
+    if(total>0){
+      meter.max=total;
+      meter.value=done;
+      label.textContent=done>=total?"출발 준비 중…":"비행 준비 중… "+Math.floor(100*done/total)+"%";
+    }
+  }});
+  label.textContent="기체와 화면을 준비하고 있어요…";
+  await Promise.race([ready,new Promise(resolve=>setTimeout(resolve,30000))]);
+  document.getElementById("loading").remove();
+}
+launch().catch(e=>{meter.hidden=true;label.textContent=e.message||String(e);console.error(e);});
+</script>
+</body>
+</html>
+
